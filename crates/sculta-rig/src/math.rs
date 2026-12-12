@@ -40,6 +40,49 @@ pub fn distance(a: Vec3, b: Vec3) -> f64 {
 }
 
 #[must_use]
+pub fn dot(a: Vec3, b: Vec3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[must_use]
+pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// Unit vector, or `None` for a (near) zero vector.
+#[must_use]
+pub fn normalize(a: Vec3) -> Option<Vec3> {
+    let l = length(a);
+    (l > 1e-12).then(|| scale(a, 1.0 / l))
+}
+
+/// Shortest rotation that turns direction `from` into direction `to`.
+#[must_use]
+pub fn rotation_between(from: Vec3, to: Vec3) -> Mat3 {
+    let (Some(a), Some(b)) = (normalize(from), normalize(to)) else {
+        return IDENTITY3;
+    };
+    let c = cross(a, b);
+    let d = dot(a, b).clamp(-1.0, 1.0);
+    if length(c) < 1e-12 {
+        if d > 0.0 {
+            return IDENTITY3;
+        }
+        let helper = if a[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        return axis_angle(cross(a, helper), std::f64::consts::PI);
+    }
+    axis_angle(c, length(c).atan2(d))
+}
+
+#[must_use]
 pub fn mat_mul(a: &Mat3, b: &Mat3) -> Mat3 {
     let mut out = [[0.0; 3]; 3];
     for (r, row) in out.iter_mut().enumerate() {

@@ -81,7 +81,7 @@ pub fn skyrim_skeleton(size: f64, shoulder_x: f64, with_physics: bool) -> Skelet
         Some("NPC Neck [Neck]"),
         t(0.0, 0.0, 7.0),
     );
-    for (side, sign) in [("L", 1.0), ("R", -1.0)] {
+    for (side, sign) in [("L", -1.0), ("R", 1.0)] {
         let clv = format!("NPC {side} Clavicle [{side}Clv]");
         add(
             &mut s,
@@ -323,4 +323,57 @@ pub fn skin_partition(
         }
     }
     w.buf
+}
+
+/// Full humanoid Skyrim-style skeleton (Z-up, facing +Y) with A-pose arms (45° down),
+/// legs, feet and toes.
+pub fn skyrim_humanoid() -> Skeleton {
+    let mut s = skyrim_skeleton(1.0, SHOULDER_REF, true);
+    let a = 45f64.to_radians();
+    for (side, sign) in [("L", -1.0), ("R", 1.0)] {
+        let p = |s: &Skeleton, n: &str| s.find(n).expect("parent");
+        let ua = p(&s, &format!("NPC {side} UpperArm [{side}Uar]"));
+        let fa = s
+            .add_bone(
+                format!("NPC {side} Forearm [{side}Lar]"),
+                Some(ua),
+                Transform::from_translation([sign * 25.0 * a.cos(), 0.0, -25.0 * a.sin()]),
+            )
+            .expect("fa");
+        let h = s
+            .add_bone(
+                format!("NPC {side} Hand [{side}Hnd]"),
+                Some(fa),
+                Transform::from_translation([sign * 22.0 * a.cos(), 0.0, -22.0 * a.sin()]),
+            )
+            .expect("hand");
+        s.add_bone(
+            format!("NPC {side} Finger20 [{side}F20]"),
+            Some(h),
+            Transform::from_translation([sign * 7.0 * a.cos(), 0.0, -7.0 * a.sin()]),
+        )
+        .expect("finger");
+        let th = p(&s, &format!("NPC {side} Thigh [{side}Thg]"));
+        let calf = s
+            .add_bone(
+                format!("NPC {side} Calf [{side}Clf]"),
+                Some(th),
+                Transform::from_translation([0.0, 0.0, -30.0]),
+            )
+            .expect("calf");
+        let foot = s
+            .add_bone(
+                format!("NPC {side} Foot [{side}ft ]"),
+                Some(calf),
+                Transform::from_translation([0.0, 0.0, -30.0]),
+            )
+            .expect("foot");
+        s.add_bone(
+            format!("NPC {side} Toe0 [{side}Toe]"),
+            Some(foot),
+            Transform::from_translation([0.0, 10.0, -3.0]),
+        )
+        .expect("toe");
+    }
+    s
 }

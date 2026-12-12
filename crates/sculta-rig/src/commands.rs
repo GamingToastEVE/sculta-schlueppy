@@ -10,6 +10,12 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
 
+fn is_nif(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("nif"))
+}
+
 /// Refuses to write over an input file, and over an existing file unless `force`.
 pub fn check_output(out: &Path, inputs: &[&Path], force: bool) -> Result<(), RigError> {
     let canon = |p: &Path| std::fs::canonicalize(p).ok();
@@ -153,4 +159,138 @@ pub fn convert(input: &Path, out: &Path, y_up: bool, force: bool) -> Result<Valu
         "bones": loaded.rig.skeleton.len(),
         "meshes": loaded.rig.meshes.len(),
     }))
+}
+
+// ---------------------------------------------------------------- avatar & viewer
+
+/// Loads `input`, optionally swapping in the bones of a full skeleton file (`.nif`/`.glb`).
+/// Returns the rig and whether it is Z-up (from the hips → head direction when both are
+/// found, otherwise Z-up for NIF input and Y-up for glTF).
+pub fn load_with_skeleton(input: &Path, skeleton: Option<&Path>) -> Result<(Rig, bool), RigError> {
+    let loaded = load_rig(input)?;
+    let mut z_up = loaded.nif.is_some();
+    let mut rig = loaded.rig;
+    if let Some(s) = skeleton {
+        let sk = load_rig(s)?;
+        z_up |= sk.nif.is_some();
+        crate::avatar::attach_skeleton(&mut rig, sk.rig.skeleton)?;
+    }
+    if let Some(detected) = crate::avatar::detect_z_up(&rig.skeleton)? {
+        z_up = detected;
+    }
+    Ok((rig, z_up))
+}
+
+/// VRChat / VRM readiness report.
+pub fn avatar_check(
+    input: &Path,
+    skeleton: Option<&Path>,
+    overrides: &[(String, String)],
+    platform: crate::avatar::Platform,
+) -> Result<crate::avatar::AvatarCheck, RigError> {
+    let (rig, z_up) = load_with_skeleton(input, skeleton)?;
+    let map = crate::humanoid::HumanoidMap::detect(&rig.skeleton, overrides)?;
+    let up = if z_up {
+        [0.0, 0.0, 1.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    crate::avatar::check(&rig, &map, platform, up)
+}
+
+/// Writes a `.vrm` (VRM 1.0) or `.glb` avatar. Z-up input is turned Y-up; NIF input is
+/// converted from Skyrim units to metres unless `scale` is given.
+pub fn avatar_export(
+    input: &Path,
+    skeleton: Option<&Path>,
+    out: &Path,
+    overrides: &[(String, String)],
+    opts: crate::avatar::AvatarExportOptions,
+    scale: Option<f64>,
+    force: bool,
+) -> Result<crate::avatar::AvatarExportReport, RigError> {
+    let mut inputs = vec![input];
+    if let Some(s) = skeleton {
+        inputs.push(s);
+    }
+    check_output(out, &inputs, force)?;
+    let nif_units = is_nif(input) || skeleton.is_some_and(is_nif);
+    let (rig, z_up) = load_with_skeleton(input, skeleton)?;
+    let ext = out
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext != "vrm" && ext != "glb" {
+        return Err(RigError::Invalid(
+            "avatar export writes .vrm or .glb".into(),
+        ));
+    }
+    let opts = crate::avatar::AvatarExportOptions {
+        z_up,
+        scale: scale.unwrap_or(if nif_units {
+            crate::avatar::SKYRIM_UNIT_M
+        } else {
+            1.0
+        }),
+        vrm: ext == "vrm",
+        ..opts
+    };
+    let (bytes, rep) = crate::avatar::export_avatar(&rig, overrides, &opts)?;
+    std::fs::write(out, bytes)
+        .map_err(|e| RigError::Io(format!("cannot write '{}': {e}", out.display())))?;
+    Ok(rep)
+}
+
+/// Writes the HTML viewer for `input` (optionally with a comparison skeleton).
+pub fn view(
+    input: &Path,
+    skeleton: Option<&Path>,
+    compare_with: Option<&Path>,
+    out: &Path,
+    force: bool,
+) -> Result<Value, RigError> {
+    let mut inputs = vec![input];
+    inputs.extend(skeleton);
+    inputs.extend(compare_with);
+    check_output(out, &inputs, force)?;
+    let (rig, z_up) = load_with_skeleton(input, skeleton)?;
+    let file_label = |p: &Path| {
+        p.file_name().map_or_else(
+            || p.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        )
+    };
+    let compare = match compare_with {
+        Some(c) => Some((
+            load_rig(c)?.rig.skeleton,
+            format!("{} (compare)", file_label(c)),
+        )),
+        None => None,
+    };
+    let map = crate::humanoid::HumanoidMap::detect(&rig.skeleton, &[])?;
+    let humanoid = map
+        .bones
+        .iter()
+        .filter_map(|(h, &bi)| {
+            rig.skeleton
+                .bones
+                .get(bi)
+                .map(|b| (b.name.clone(), h.clone()))
+        })
+        .collect();
+    let opts = crate::viewer::ViewerOptions {
+        title: file_label(input),
+        z_up,
+        label: file_label(input),
+        compare,
+        humanoid,
+        note: if z_up { "Z-up".into() } else { "Y-up".into() },
+    };
+    let html = crate::viewer::viewer_html(&rig, &opts)?;
+    std::fs::write(out, html)
+        .map_err(|e| RigError::Io(format!("cannot write '{}': {e}", out.display())))?;
+    Ok(
+        json!({ "out": out.display().to_string(), "bones": rig.skeleton.len(), "meshes": rig.meshes.len() }),
+    )
 }

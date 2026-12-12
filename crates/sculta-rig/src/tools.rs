@@ -34,7 +34,7 @@ pub fn load_rig(path: &Path) -> Result<LoadedRig, RigError> {
         .map_err(|e| RigError::Io(format!("cannot read '{}': {e}", path.display())))?;
     match ext_of(path).as_str() {
         "nif" => load_nif_bytes(&bytes),
-        "glb" => Ok(LoadedRig {
+        "glb" | "vrm" => Ok(LoadedRig {
             rig: read_glb(&bytes)?,
             nif: None,
         }),

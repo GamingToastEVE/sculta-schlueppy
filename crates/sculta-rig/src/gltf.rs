@@ -3,7 +3,7 @@
 
 use crate::math::{Transform, Vec3};
 use crate::skeleton::{Bone, Skeleton};
-use crate::skin::{Influence, SkinnedMesh};
+use crate::skin::{Influence, MorphTarget, SkinnedMesh};
 use crate::RigError;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -39,6 +39,36 @@ impl Rig {
             }
             for ib in &mut m.inverse_bind {
                 *ib = ib.compose(&inv);
+            }
+            let linear = Transform {
+                translation: [0.0; 3],
+                ..*xf
+            };
+            for morph in &mut m.morphs {
+                for d in &mut morph.deltas {
+                    *d = linear.apply(*d);
+                }
+            }
+        }
+    }
+
+    /// Scales the whole rig by `k` (e.g. Skyrim units → metres), baking the factor into
+    /// bone offsets, vertices and blend shapes so bones keep a scale of 1.
+    pub fn scale_uniform(&mut self, k: f64) {
+        for b in &mut self.skeleton.bones {
+            b.local.translation = crate::math::scale(b.local.translation, k);
+        }
+        for m in &mut self.meshes {
+            for p in &mut m.positions {
+                *p = crate::math::scale(*p, k);
+            }
+            for ib in &mut m.inverse_bind {
+                ib.translation = crate::math::scale(ib.translation, k);
+            }
+            for morph in &mut m.morphs {
+                for d in &mut morph.deltas {
+                    *d = crate::math::scale(*d, k);
+                }
             }
         }
     }
@@ -97,9 +127,38 @@ fn num_arr(v: &[f64]) -> Value {
     Value::Array(v.iter().map(|x| json!(x)).collect())
 }
 
+fn bounds(v: &[Vec3]) -> ([f64; 3], [f64; 3]) {
+    let mut mn = [f64::INFINITY; 3];
+    let mut mx = [f64::NEG_INFINITY; 3];
+    for p in v {
+        for k in 0..3 {
+            mn[k] = mn[k].min(p[k]);
+            mx[k] = mx[k].max(p[k]);
+        }
+    }
+    if v.is_empty() {
+        return ([0.0; 3], [0.0; 3]);
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "bounds must match the stored f32 values"
+    )]
+    let round = |a: [f64; 3]| a.map(|x| f64::from(x as f32));
+    (round(mn), round(mx))
+}
+
 /// Writes a `.glb` with one node per bone, plus one skinned mesh node per mesh.
 /// Mesh bones are resolved against `rig.skeleton` by name.
 pub fn write_glb(rig: &Rig) -> Result<Vec<u8>, RigError> {
+    write_glb_with_extensions(rig, &[])
+}
+
+/// Like [`write_glb`], adding top-level glTF extensions (`name`, JSON value), e.g.
+/// `VRMC_vrm`. Node layout: bone `i` is node `i`; mesh `k` is node `bones + k` and mesh `k`.
+pub fn write_glb_with_extensions(
+    rig: &Rig,
+    extensions: &[(String, Value)],
+) -> Result<Vec<u8>, RigError> {
     let skel = &rig.skeleton;
     skel.validate()?;
     let mut b = BinBuilder::default();
@@ -143,22 +202,10 @@ pub fn write_glb(rig: &Rig) -> Result<Vec<u8>, RigError> {
             nv,
             "VEC3",
         );
-        let mut mn = [f64::INFINITY; 3];
-        let mut mx = [f64::NEG_INFINITY; 3];
-        for p in &m.positions {
-            for k in 0..3 {
-                mn[k] = mn[k].min(p[k]);
-                mx[k] = mx[k].max(p[k]);
-            }
-        }
         if nv > 0 {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "bounds must match the stored f32 values"
-            )]
-            let round = |v: [f64; 3]| v.map(|x| f64::from(x as f32));
-            b.accessors[pos]["min"] = num_arr(&round(mn));
-            b.accessors[pos]["max"] = num_arr(&round(mx));
+            let (lo, hi) = bounds(&m.positions);
+            b.accessors[pos]["min"] = num_arr(&lo);
+            b.accessors[pos]["max"] = num_arr(&hi);
         }
         attrs.insert("POSITION".into(), json!(pos));
         let mut skin_index = None;
@@ -221,7 +268,28 @@ pub fn write_glb(rig: &Rig) -> Result<Vec<u8>, RigError> {
             prim["indices"] =
                 json!(b.accessor(&idx, Some(34963), 5125, m.triangles.len() * 3, "SCALAR"));
         }
-        meshes.push(json!({ "name": m.name, "primitives": [prim] }));
+        let mut mesh_json = json!({ "name": m.name, "primitives": [] });
+        if !m.morphs.is_empty() {
+            let mut targets = Vec::with_capacity(m.morphs.len());
+            for morph in &m.morphs {
+                let acc = b.accessor(
+                    &f32s(morph.deltas.iter().flatten().copied()),
+                    Some(34962),
+                    5126,
+                    nv,
+                    "VEC3",
+                );
+                let (lo, hi) = bounds(&morph.deltas);
+                b.accessors[acc]["min"] = num_arr(&lo);
+                b.accessors[acc]["max"] = num_arr(&hi);
+                targets.push(json!({ "POSITION": acc }));
+            }
+            prim["targets"] = Value::Array(targets);
+            mesh_json["weights"] = Value::Array(m.morphs.iter().map(|_| json!(0.0)).collect());
+            mesh_json["extras"] = json!({ "targetNames": m.morphs.iter().map(|t| t.name.clone()).collect::<Vec<_>>() });
+        }
+        mesh_json["primitives"] = json!([prim]);
+        meshes.push(mesh_json);
         let mut node = json!({ "name": m.name, "mesh": meshes.len() - 1 });
         if let Some(s) = skin_index {
             node["skin"] = json!(s);
@@ -243,6 +311,10 @@ pub fn write_glb(rig: &Rig) -> Result<Vec<u8>, RigError> {
     }
     if !skins.is_empty() {
         doc["skins"] = Value::Array(skins);
+    }
+    if !extensions.is_empty() {
+        doc["extensionsUsed"] = extensions.iter().map(|(n, _)| json!(n)).collect();
+        doc["extensions"] = Value::Object(extensions.iter().cloned().collect());
     }
     if !b.bin.is_empty() {
         doc["buffers"] = json!([{ "byteLength": b.bin.len() }]);
@@ -631,6 +703,37 @@ pub fn read_glb(bytes: &[u8]) -> Result<Rig, RigError> {
                     }
                 }
             }
+            let names = mesh_json["extras"]["targetNames"].as_array();
+            for (t, target) in prim["targets"]
+                .as_array()
+                .unwrap_or(&empty)
+                .iter()
+                .enumerate()
+            {
+                if sm.morphs.len() <= t {
+                    let name = names
+                        .and_then(|n| n.get(t))
+                        .and_then(Value::as_str)
+                        .map_or_else(|| format!("morph{t}"), str::to_string);
+                    sm.morphs.push(MorphTarget {
+                        name,
+                        deltas: Vec::new(),
+                    });
+                }
+                let morph = &mut sm.morphs[t];
+                morph.deltas.resize(base, [0.0; 3]);
+                if let Some(acc) = idx(target, "POSITION") {
+                    let (dv, _) = doc.accessor(acc)?;
+                    let lin = Transform {
+                        translation: [0.0; 3],
+                        ..mesh_world
+                    };
+                    morph
+                        .deltas
+                        .extend(dv.chunks(3).map(|c| lin.apply([c[0], c[1], c[2]])));
+                }
+                morph.deltas.resize(base + count, [0.0; 3]);
+            }
             if skin.is_some() {
                 let mut set = 0;
                 while let (Some(ja), Some(wa)) = (
@@ -656,6 +759,9 @@ pub fn read_glb(bytes: &[u8]) -> Result<Rig, RigError> {
             }
         }
         let nv = sm.positions.len();
+        for morph in &mut sm.morphs {
+            morph.deltas.resize(nv, [0.0; 3]);
+        }
         sm.triangles
             .retain(|t| t.iter().all(|&k| (k as usize) < nv));
         meshes.push(sm);

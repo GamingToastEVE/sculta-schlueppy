@@ -7,19 +7,22 @@
 //!   skinned-shape read.
 //! - [`tools`]: insert missing bones from a reference skeleton, compare two skeletons.
 
+pub mod avatar;
 pub mod commands;
 pub mod gltf;
+pub mod humanoid;
 pub mod math;
 pub mod mcp;
 pub mod nif;
 pub mod skeleton;
 pub mod skin;
 pub mod tools;
+pub mod viewer;
 
 pub use gltf::{read_glb, write_glb, Rig};
 pub use math::Transform;
 pub use skeleton::{Bone, Skeleton};
-pub use skin::{Influence, SkinnedMesh};
+pub use skin::{Influence, MorphTarget, SkinnedMesh};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum RigError {

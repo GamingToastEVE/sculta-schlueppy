@@ -14,6 +14,14 @@ pub struct Influence {
     pub weight: f32,
 }
 
+/// A blend shape: per-vertex position offsets (glTF morph target, VRChat viseme, ...).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MorphTarget {
+    pub name: String,
+    /// One offset per vertex of the mesh.
+    pub deltas: Vec<Vec3>,
+}
+
 /// Triangle mesh bound to named bones.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SkinnedMesh {
@@ -28,6 +36,9 @@ pub struct SkinnedMesh {
     pub inverse_bind: Vec<Transform>,
     /// Per vertex: the bones that move it and their weights.
     pub weights: Vec<Vec<Influence>>,
+    /// Blend shapes.
+    #[serde(default)]
+    pub morphs: Vec<MorphTarget>,
 }
 
 /// Bone usage summary for one bone of a skinned mesh.
@@ -62,6 +73,16 @@ impl SkinnedMesh {
                 return Err(RigError::Invalid(format!(
                     "mesh '{}': triangle index out of range",
                     self.name
+                )));
+            }
+        }
+        for m in &self.morphs {
+            if m.deltas.len() != nv {
+                return Err(RigError::Invalid(format!(
+                    "mesh '{}': blend shape '{}' has {} offsets for {nv} vertices",
+                    self.name,
+                    m.name,
+                    m.deltas.len()
                 )));
             }
         }
@@ -168,6 +189,14 @@ impl SkinnedMesh {
             }
         }
         out
+    }
+
+    /// Index of a blend shape by name (case-insensitive).
+    #[must_use]
+    pub fn find_morph(&self, name: &str) -> Option<usize> {
+        self.morphs
+            .iter()
+            .position(|m| m.name.eq_ignore_ascii_case(name))
     }
 
     /// Converts the geometry to a Sculta [`PolyMesh`] (weights are not carried over).

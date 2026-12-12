@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root { color-scheme: dark; --bg:#15161a; --panel:#1e2026; --line:#2c2f37; --text:#e6e6ea; --dim:#9a9caa; --accent:#ff7ab6; --accent2:#6cc6ff; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #app { display:flex; height:100%; }
+  #side { width:300px; min-width:240px; background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; }
+  #side header { padding:12px 14px 8px; border-bottom:1px solid var(--line); }
+  #side h1 { font-size:15px; margin:0 0 4px; word-break:break-all; }
+  .dim { color:var(--dim); }
+  .row { display:flex; flex-wrap:wrap; gap:6px 12px; padding:8px 14px; border-bottom:1px solid var(--line); }
+  .row label { display:flex; align-items:center; gap:5px; cursor:pointer; user-select:none; }
+  #search { margin:8px 14px; padding:6px 8px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--text); }
+  #bones { flex:1; overflow:auto; padding:0 6px 8px; }
+  .bone { padding:3px 8px; border-radius:5px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .bone:hover { background:#2a2d35; }
+  .bone.sel { background:var(--accent); color:#1a0f15; }
+  .bone .tag { color:var(--accent2); font-size:11px; margin-left:4px; }
+  .bone.sel .tag { color:#1a0f15; }
+  .bone.only { color:#ffb86c; }
+  #info { padding:10px 14px; border-top:1px solid var(--line); min-height:96px; font-variant-numeric:tabular-nums; }
+  #info b { color:var(--accent); }
+  #view { flex:1; position:relative; }
+  canvas { display:block; width:100%; height:100%; }
+  #labels { position:absolute; inset:0; pointer-events:none; }
+  #help { position:absolute; right:10px; bottom:8px; color:var(--dim); font-size:12px; text-align:right; }
+  #legend { position:absolute; left:10px; top:10px; font-size:12px; color:var(--dim); background:#15161acc; padding:6px 8px; border-radius:6px; }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <header><h1 id="title"></h1><div id="stats" class="dim"></div></header>
+    <div class="row">
+      <label><input type="checkbox" id="tMesh" checked>Mesh</label>
+      <label><input type="checkbox" id="tBones" checked>Bones</label>
+      <label><input type="checkbox" id="tNames">Names</label>
+      <label id="lCmp"><input type="checkbox" id="tCmp" checked>Compare</label>
+      <label><input type="checkbox" id="tXray">X-ray</label>
+    </div>
+    <input id="search" placeholder="Search bones…" autocomplete="off">
+    <div id="bones"></div>
+    <div id="info" class="dim">Click a bone (list or 3D view) to see its position and weights.</div>
+  </aside>
+  <main id="view"><canvas id="gl"></canvas><canvas id="labels"></canvas>
+    <div id="legend"></div>
+    <div id="help">Drag: rotate · Right-drag / Shift: pan · Wheel: zoom · F: frame · Esc: clear</div>
+  </main>
+</div>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const $ = (id) => document.getElementById(id);
+$("title").textContent = D.title;
+document.title = D.title;
+const UP = D.up === "z" ? [0, 0, 1] : [0, 1, 0];
+
+// ---------- math ----------
+const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
+const add = (a, b) => [a[0]+b[0], a[1]+b[1], a[2]+b[2]];
+const mul = (a, s) => [a[0]*s, a[1]*s, a[2]*s];
+const dot = (a, b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const len = (a) => Math.hypot(a[0], a[1], a[2]);
+const norm = (a) => { const l = len(a) || 1; return [a[0]/l, a[1]/l, a[2]/l]; };
+function perspective(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+  return [f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)*nf,-1, 0,0,2*far*near*nf,0];
+}
+function lookAt(eye, target, up) {
+  const z = norm(sub(eye, target)), x = norm(cross(up, z)), y = cross(z, x);
+  return [x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0, -dot(x,eye),-dot(y,eye),-dot(z,eye),1];
+}
+function mat4mul(a, b) {
+  const o = new Array(16).fill(0);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c*4+r] += a[k*4+r] * b[c*4+k];
+  return o;
+}
+function project(m, p, w, h) {
+  const x = m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12], y = m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13];
+  const ww = m[3]*p[0]+m[7]*p[1]+m[11]*p[2]+m[15];
+  if (ww <= 0) return null;
+  return [(x/ww*0.5+0.5)*w, (1-(y/ww*0.5+0.5))*h];
+}
+
+// ---------- GL ----------
+const canvas = $("gl");
+let gl = canvas.getContext("webgl2", { antialias: true });
+const isGL2 = !!gl;
+if (!gl) { gl = canvas.getContext("webgl", { antialias: true }); gl && gl.getExtension("OES_element_index_uint"); }
+if (!gl) { $("info").textContent = "WebGL is not available in this browser."; }
+function shader(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(s); return s; }
+function program(vs, fs) { const p = gl.createProgram(); gl.attachShader(p, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); return p; }
+const meshProg = program(
+  "attribute vec3 p; attribute vec3 n; attribute vec3 c; uniform mat4 mvp; varying vec3 vn; varying vec3 vc; void main(){ vn=n; vc=c; gl_Position=mvp*vec4(p,1.0); }",
+  "precision mediump float; varying vec3 vn; varying vec3 vc; uniform vec3 light; uniform float alpha; void main(){ vec3 N=normalize(vn); float d=abs(dot(N,light)); gl_FragColor=vec4(vc*(0.35+0.65*d),alpha); }");
+const lineProg = program(
+  "attribute vec3 p; attribute vec3 c; uniform mat4 mvp; uniform float ps; varying vec3 vc; void main(){ vc=c; gl_Position=mvp*vec4(p,1.0); gl_PointSize=ps; }",
+  "precision mediump float; varying vec3 vc; void main(){ gl_FragColor=vec4(vc,1.0); }");
+
+function buffer(data, target) { const b = gl.createBuffer(); gl.bindBuffer(target || gl.ARRAY_BUFFER, b); gl.bufferData(target || gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b; }
+
+// ---------- scene data ----------
+const skel = D.skeleton, cmp = D.compare;
+const BASE = [0.78, 0.74, 0.80];
+const meshes = D.meshes.map((m) => {
+  const nv = m.positions.length / 3, P = m.positions, I = m.indices;
+  const N = new Float32Array(nv * 3);
+  for (let t = 0; t < I.length; t += 3) {
+    const a = I[t]*3, b = I[t+1]*3, c = I[t+2]*3;
+    const e1 = [P[b]-P[a], P[b+1]-P[a+1], P[b+2]-P[a+2]], e2 = [P[c]-P[a], P[c+1]-P[a+1], P[c+2]-P[a+2]];
+    const fn = cross(e1, e2);
+    for (const v of [a, b, c]) { N[v] += fn[0]; N[v+1] += fn[1]; N[v+2] += fn[2]; }
+  }
+  const colors = new Float32Array(nv * 3);
+  const g = gl ? { p: buffer(new Float32Array(P)), n: buffer(N), c: buffer(colors), i: buffer(new Uint32Array(I), gl.ELEMENT_ARRAY_BUFFER) } : null;
+  return { ...m, nv, colors, g };
+});
+function paintWeights(boneName) {
+  for (const m of meshes) {
+    const bi = boneName == null ? -1 : m.bones.indexOf(boneName);
+    for (let v = 0; v < m.nv; v++) {
+      let w = 0;
+      if (bi >= 0) for (let k = m.offsets[v]; k < m.offsets[v+1]; k++) if (m.infl[2*k] === bi) w = m.infl[2*k+1] / 1000;
+      let c = BASE;
+      if (bi >= 0) c = w > 0 ? [0.2 + 0.8*w, 0.25 + 0.35*(1-Math.abs(w-0.5)*2), 1.0 - 0.9*w] : [0.30, 0.30, 0.42];
+      m.colors[3*v] = c[0]; m.colors[3*v+1] = c[1]; m.colors[3*v+2] = c[2];
+    }
+    if (gl) { gl.bindBuffer(gl.ARRAY_BUFFER, m.g.c); gl.bufferData(gl.ARRAY_BUFFER, m.colors, gl.DYNAMIC_DRAW); }
+  }
+}
+paintWeights(null);
+
+const cmpIndex = new Map();
+if (cmp) cmp.names.forEach((n, i) => cmpIndex.set(n.toLowerCase(), i));
+const skelIndex = new Map(skel.names.map((n, i) => [n.toLowerCase(), i]));
+let selected = -1;
+
+function skeletonLines(s, color, hiIndex) {
+  const pos = [], col = [];
+  s.names.forEach((_, i) => {
+    const p = s.parents[i];
+    if (p < 0) return;
+    const c = i === hiIndex ? [1, 1, 1] : color;
+    pos.push(...s.world[p], ...s.world[i]); col.push(...color, ...c);
+  });
+  const pts = [], pcol = [];
+  s.names.forEach((_, i) => { pts.push(...s.world[i]); pcol.push(...(i === hiIndex ? [1, 1, 1] : color)); });
+  return { lines: new Float32Array(pos), lcol: new Float32Array(col), pts: new Float32Array(pts), pcol: new Float32Array(pcol) };
+}
+
+// ---------- camera ----------
+const allPts = skel.world.slice();
+for (const m of meshes) for (let v = 0; v < m.nv; v++) allPts.push([m.positions[3*v], m.positions[3*v+1], m.positions[3*v+2]]);
+if (cmp) allPts.push(...cmp.world);
+let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+for (const p of allPts) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
+if (!isFinite(lo[0])) { lo = [-1, -1, -1]; hi = [1, 1, 1]; }
+const cam = { target: mul(add(lo, hi), 0.5), dist: Math.max(len(sub(hi, lo)), 1e-3) * 1.3, yaw: 0.35, pitch: 0.12, size: Math.max(len(sub(hi, lo)), 1e-3) };
+const frame = () => { cam.target = mul(add(lo, hi), 0.5); cam.dist = cam.size * 1.3; };
+function basis() {
+  // Start in front of the model: Skyrim (Z-up) faces +Y, glTF/VRM (Y-up) faces +Z.
+  const f0 = UP[2] === 1 ? [0, 1, 0] : [0, 0, 1];
+  const r0 = norm(cross(UP, f0));
+  return { f0, r0 };
+}
+function eyePos() {
+  const { f0, r0 } = basis();
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  const dir = add(add(mul(f0, Math.cos(cam.yaw) * cp), mul(r0, Math.sin(cam.yaw) * cp)), mul(UP, sp));
+  return add(cam.target, mul(dir, cam.dist));
+}
+let MVP = null;
+
+// ---------- draw ----------
+const labels = $("labels"), lctx = labels.getContext("2d");
+function resize() {
+  const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  for (const c of [canvas, labels]) { c.width = Math.max(1, r.width * dpr); c.height = Math.max(1, r.height * dpr); }
+}
+function drawLines(s, color, hiIndex) {
+  const L = skeletonLines(s, color, hiIndex);
+  gl.useProgram(lineProg);
+  gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, "mvp"), false, new Float32Array(MVP));
+  gl.uniform1f(gl.getUniformLocation(lineProg, "ps"), 5.0 * (window.devicePixelRatio || 1));
+  const pl = gl.getAttribLocation(lineProg, "p"), cl = gl.getAttribLocation(lineProg, "c");
+  for (const [data, cols, mode, count] of [[L.lines, L.lcol, gl.LINES, L.lines.length / 3], [L.pts, L.pcol, gl.POINTS, L.pts.length / 3]]) {
+    if (!count) continue;
+    const pb = buffer(data), cb = buffer(cols);
+    gl.bindBuffer(gl.ARRAY_BUFFER, pb); gl.enableVertexAttribArray(pl); gl.vertexAttribPointer(pl, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, cb); gl.enableVertexAttribArray(cl); gl.vertexAttribPointer(cl, 3, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(mode, 0, count);
+    gl.deleteBuffer(pb); gl.deleteBuffer(cb);
+  }
+}
+function draw() {
+  if (!gl) return;
+  resize();
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clearColor(0.082, 0.086, 0.102, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const eye = eyePos();
+  const proj = perspective(0.8, canvas.width / canvas.height, cam.dist * 0.01, cam.dist * 10 + cam.size * 4);
+  MVP = mat4mul(proj, lookAt(eye, cam.target, UP));
+  const light = norm(sub(eye, cam.target));
+  gl.enable(gl.DEPTH_TEST);
+  const xray = $("tXray").checked;
+  if ($("tMesh").checked) {
+    gl.useProgram(meshProg);
+    gl.uniformMatrix4fv(gl.getUniformLocation(meshProg, "mvp"), false, new Float32Array(MVP));
+    gl.uniform3fv(gl.getUniformLocation(meshProg, "light"), new Float32Array(light));
+    gl.uniform1f(gl.getUniformLocation(meshProg, "alpha"), xray ? 0.35 : 1.0);
+    if (xray) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
+    for (const m of meshes) {
+      for (const [name, b, n] of [["p", m.g.p, 3], ["n", m.g.n, 3], ["c", m.g.c, 3]]) {
+        const loc = gl.getAttribLocation(meshProg, name);
+        gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 0, 0);
+      }
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.g.i);
+      gl.drawElements(gl.TRIANGLES, m.indices.length, gl.UNSIGNED_INT, 0);
+    }
+    gl.disable(gl.BLEND); gl.depthMask(true);
+  }
+  gl.disable(gl.DEPTH_TEST);
+  if (cmp && $("tCmp").checked) drawLines(cmp, [0.42, 0.78, 1.0], cmp && selected >= 0 ? cmpIndex.get(skel.names[selected].toLowerCase()) ?? -1 : -1);
+  if ($("tBones").checked) drawLines(skel, [1.0, 0.48, 0.71], selected);
+  drawLabels();
+}
+function drawLabels() {
+  const w = labels.width, h = labels.height, dpr = window.devicePixelRatio || 1;
+  lctx.clearRect(0, 0, w, h);
+  lctx.font = `${11 * dpr}px system-ui, sans-serif`;
+  const show = (i, s, color) => {
+    const q = project(MVP, s.world[i], w, h);
+    if (!q) return;
+    lctx.fillStyle = "#000a"; const t = s.names[i], tw = lctx.measureText(t).width;
+    lctx.fillRect(q[0] + 6*dpr, q[1] - 9*dpr, tw + 6*dpr, 14*dpr);
+    lctx.fillStyle = color; lctx.fillText(t, q[0] + 9*dpr, q[1] + 2*dpr);
+  };
+  if ($("tNames").checked && $("tBones").checked) skel.names.forEach((_, i) => i !== selected && show(i, skel, "#f3c6dc"));
+  if (selected >= 0) show(selected, skel, "#ffffff");
+}
+
+// ---------- UI ----------
+const fmt = (v) => v.map((x) => x.toFixed(3)).join(", ");
+function select(i) {
+  selected = i;
+  document.querySelectorAll(".bone").forEach((el) => el.classList.toggle("sel", +el.dataset.i === i));
+  paintWeights(i >= 0 ? skel.names[i] : null);
+  const info = $("info");
+  if (i < 0) { info.className = "dim"; info.textContent = "Click a bone (list or 3D view) to see its position and weights."; draw(); return; }
+  info.className = "";
+  const name = skel.names[i], p = skel.parents[i];
+  let html = `<b>${esc(name)}</b><br>parent: ${p >= 0 ? esc(skel.names[p]) : "–"}<br>world: ${fmt(skel.world[i])}`;
+  if (p >= 0) html += `<br>segment: ${len(sub(skel.world[i], skel.world[p])).toFixed(3)}`;
+  const ci = cmpIndex.get(name.toLowerCase());
+  if (cmp && ci !== undefined) html += `<br><span style="color:var(--accent2)">compare: ${fmt(cmp.world[ci])}<br>distance: ${len(sub(cmp.world[ci], skel.world[i])).toFixed(3)}</span>`;
+  let verts = 0; for (const m of meshes) { const bi = m.bones.indexOf(name); if (bi < 0) continue; for (let k = 0; k < m.infl.length; k += 2) if (m.infl[k] === bi) verts++; }
+  if (meshes.length) html += `<br>weighted vertices: ${verts}`;
+  if (D.humanoid && D.humanoid[name]) html += `<br>humanoid: ${esc(D.humanoid[name])}`;
+  info.innerHTML = html;
+  draw();
+}
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function buildList() {
+  const q = $("search").value.trim().toLowerCase(), list = $("bones");
+  const depth = skel.names.map((_, i) => { let d = 0, p = skel.parents[i]; while (p >= 0 && d < 200) { d++; p = skel.parents[p]; } return d; });
+  const order = []; const kids = skel.names.map(() => []); const roots = [];
+  skel.parents.forEach((p, i) => (p >= 0 ? kids[p].push(i) : roots.push(i)));
+  const walk = (i) => { order.push(i); kids[i].forEach(walk); }; roots.forEach(walk);
+  let html = "";
+  for (const i of order) {
+    const n = skel.names[i];
+    if (q && !n.toLowerCase().includes(q)) continue;
+    const only = cmp && !cmpIndex.has(n.toLowerCase());
+    const tag = D.humanoid && D.humanoid[n] ? `<span class="tag">${esc(D.humanoid[n])}</span>` : "";
+    html += `<div class="bone${i === selected ? " sel" : ""}${only ? " only" : ""}" data-i="${i}" style="padding-left:${8 + (q ? 0 : Math.min(depth[i], 14) * 10)}px" title="${esc(n)}">${esc(n)}${tag}</div>`;
+  }
+  if (cmp) for (const n of cmp.names) if (!skelIndex.has(n.toLowerCase()) && (!q || n.toLowerCase().includes(q))) html += `<div class="bone dim" title="only in comparison">+ ${esc(n)}</div>`;
+  list.innerHTML = html;
+}
+$("bones").addEventListener("click", (e) => { const el = e.target.closest(".bone"); if (el && el.dataset.i) select(+el.dataset.i); });
+$("search").addEventListener("input", buildList);
+for (const id of ["tMesh", "tBones", "tNames", "tCmp", "tXray"]) $(id).addEventListener("change", draw);
+if (!cmp) $("lCmp").style.display = "none";
+const tri = meshes.reduce((s, m) => s + m.indices.length / 3, 0), nv = meshes.reduce((s, m) => s + m.nv, 0);
+$("stats").textContent = `${skel.names.length} bones · ${meshes.length} mesh${meshes.length === 1 ? "" : "es"} · ${nv} verts · ${tri} tris` + (D.note ? ` · ${D.note}` : "");
+$("legend").innerHTML = `<span class="sw" style="background:var(--accent)"></span>${esc(D.label || "skeleton")}` + (cmp ? `<br><span class="sw" style="background:var(--accent2)"></span>${esc(cmp.label || "compare")}` : "") + (meshes.length ? `<br>selected bone: weight <span class="sw" style="background:#33f"></span>0 → <span class="sw" style="background:#f44"></span>1` : "");
+buildList();
+
+// ---------- input ----------
+let drag = null;
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+canvas.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, pan: e.button === 2 || e.shiftKey }; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.pan) {
+    const eye = eyePos(), f = norm(sub(cam.target, eye)), r = norm(cross(f, UP)), u = cross(r, f);
+    const k = cam.dist * 0.0015;
+    cam.target = add(cam.target, add(mul(r, -dx * k), mul(u, dy * k)));
+  } else { cam.yaw -= dx * 0.008; cam.pitch = Math.max(-1.5, Math.min(1.5, cam.pitch + dy * 0.008)); }
+  draw();
+});
+canvas.addEventListener("pointerup", (e) => {
+  const moved = drag && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 4; drag = null;
+  if (moved || !MVP) return;
+  const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  const mx = (e.clientX - r.left) * dpr, my = (e.clientY - r.top) * dpr;
+  let best = -1, bd = 14 * dpr;
+  skel.world.forEach((p, i) => { const q = project(MVP, p, canvas.width, canvas.height); if (!q) return; const d = Math.hypot(q[0] - mx, q[1] - my); if (d < bd) { bd = d; best = i; } });
+  if (best >= 0) { select(best); const el = document.querySelector(`.bone[data-i="${best}"]`); el && el.scrollIntoView({ block: "nearest" }); }
+});
+canvas.addEventListener("wheel", (e) => { e.preventDefault(); cam.dist *= Math.exp(e.deltaY * 0.001); draw(); }, { passive: false });
+window.addEventListener("keydown", (e) => { if (e.target === $("search")) return; if (e.key === "f" || e.key === "F") { frame(); draw(); } if (e.key === "Escape") select(-1); });
+window.addEventListener("resize", draw);
+draw();
+</script>
+</body>
+</html>

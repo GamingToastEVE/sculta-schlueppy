@@ -99,6 +99,41 @@ fn cli_merge_compare_convert() {
     let info: Value = serde_json::from_slice(&o.stdout).expect("json");
     assert_eq!(info["bones"], json!(22));
 
+    let html = dir.join("view.html");
+    let o = run(&[
+        "view",
+        out.to_str().expect("p"),
+        "--compare",
+        old.to_str().expect("p"),
+        "--out",
+        html.to_str().expect("p"),
+    ]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(std::fs::read_to_string(&html)
+        .expect("html")
+        .contains("L Breast01"));
+    let o = run(&["avatar", "check", out.to_str().expect("p"), "--json"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let chk: Value = serde_json::from_slice(&o.stdout).expect("json");
+    assert!(
+        chk["humanoid"]["missing_required"]
+            .as_array()
+            .expect("m")
+            .iter()
+            .any(|m| m == "leftHand"),
+        "test skeleton has no hands"
+    );
+    let vrm = dir.join("a.vrm");
+    let o = run(&[
+        "avatar",
+        "export",
+        out.to_str().expect("p"),
+        "--out",
+        vrm.to_str().expect("p"),
+    ]);
+    assert!(!o.status.success(), "VRM refuses a skeleton without hands");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("leftHand"));
+
     let o = run(&["merge", "a.nif"]);
     assert_eq!(o.status.code(), Some(2));
     let _ = std::fs::remove_dir_all(&dir);
@@ -146,6 +181,9 @@ fn mcp_lists_tools_and_compares() {
             "rig_inspect",
             "rig_compare",
             "rig_merge_bones",
+            "rig_avatar_check",
+            "rig_avatar_export",
+            "rig_view",
             "rig_convert"
         ]
     );

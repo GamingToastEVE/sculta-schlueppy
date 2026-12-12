@@ -14,6 +14,10 @@ fn print_help() {
            sculta-rig compare <a> <b> [--top N] [--json]\n\
            sculta-rig merge <target> <reference> (--out <file.nif|file.glb> | --dry-run) [--mode global|parent|none] [--only NAME]... [--force] [--json]\n\
            sculta-rig convert <in.nif|in.glb> --out <out.glb|out.nif> [--y-up] [--force]\n\
+           sculta-rig view <file> --out <view.html> [--skeleton <skeleton.nif>] [--compare <other>] [--force]\n\
+           sculta-rig avatar check <file> [--skeleton <skeleton.nif>] [--platform pc|quest] [--map human=Bone]... [--json]\n\
+           sculta-rig avatar export <file> --out <avatar.vrm|avatar.glb> [--skeleton <skeleton.nif>] [--tpose] [--keep-names]\n\
+                                      [--scale <f>] [--name <n>] [--author <a>] [--map human=Bone]... [--force] [--json]\n\
            sculta-rig --mcp [--root DIR]...   (or SCULTA_MCP_ROOT=DIR[:DIR]) limit MCP file access to DIR\n\
            sculta-rig --version | --help\n\
          \n\
@@ -30,7 +34,19 @@ struct Args {
     values: Vec<(String, String)>,
 }
 
-const VALUE_FLAGS: &[&str] = &["--out", "--top", "--mode", "--only"];
+const VALUE_FLAGS: &[&str] = &[
+    "--out",
+    "--top",
+    "--mode",
+    "--only",
+    "--skeleton",
+    "--compare",
+    "--platform",
+    "--map",
+    "--scale",
+    "--name",
+    "--author",
+];
 
 fn parse_args(raw: &[String]) -> Result<Args, String> {
     let mut a = Args {
@@ -288,7 +304,147 @@ fn run(raw: &[String]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
             json_out(&v)
         }
+        "view" => {
+            let a = parse_args(rest)?;
+            a.check_flags(&["--force"])?;
+            let out = a.value("--out").ok_or("view needs --out <file.html>")?;
+            let v = commands::view(
+                Path::new(a.pos(0, "input file")?),
+                a.value("--skeleton").map(Path::new),
+                a.value("--compare").map(Path::new),
+                Path::new(out),
+                a.flag("--force"),
+            )
+            .map_err(|e| e.to_string())?;
+            json_out(&v)
+        }
+        "avatar" => run_avatar(rest),
         other => Err(format!("unknown command '{other}' (see --help)")),
+    }
+}
+
+fn print_avatar_check(c: &sculta_rig::avatar::AvatarCheck) {
+    println!("humanoid bones mapped: {}", c.humanoid.mapped.len());
+    for (h, b) in &c.humanoid.mapped {
+        println!("  {h:<22} <- {b}");
+    }
+    if !c.humanoid.missing_required.is_empty() {
+        println!(
+            "missing required: {}",
+            c.humanoid.missing_required.join(", ")
+        );
+    }
+    for i in &c.humanoid.hierarchy_issues {
+        println!("hierarchy: {i}");
+    }
+    println!(
+        "performance ({:?}): {:?}",
+        c.performance.platform, c.performance.overall
+    );
+    for s in &c.performance.stats {
+        println!(
+            "  {:<16} {:>7}  {:?} (Good <= {})",
+            s.stat, s.value, s.rank, s.good_limit
+        );
+    }
+    println!(
+        "visemes: {}/15 found, blend shapes: {}",
+        c.visemes.visemes_found.len(),
+        c.visemes.blend_shapes
+    );
+    for a in &c.arms {
+        println!(
+            "{} arm: {:.1}° below horizontal{}",
+            a.side,
+            a.drop_deg,
+            a.elbow_deg
+                .map_or_else(String::new, |e| format!(", elbow {e:.1}°"))
+        );
+    }
+    for w in &c.warnings {
+        println!("warning: {w}");
+    }
+}
+
+fn run_avatar(rest: &[String]) -> Result<(), String> {
+    let Some(sub) = rest.first() else {
+        return Err("missing avatar subcommand (check, export)".into());
+    };
+    let a = parse_args(&rest[1..])?;
+    let overrides =
+        sculta_rig::humanoid::parse_overrides(&a.all("--map")).map_err(|e| e.to_string())?;
+    let skeleton = a.value("--skeleton").map(Path::new);
+    match sub.as_str() {
+        "check" => {
+            a.check_flags(&["--json"])?;
+            let platform =
+                sculta_rig::avatar::Platform::parse(a.value("--platform").unwrap_or("pc"))
+                    .map_err(|e| e.to_string())?;
+            let c = commands::avatar_check(
+                Path::new(a.pos(0, "input file")?),
+                skeleton,
+                &overrides,
+                platform,
+            )
+            .map_err(|e| e.to_string())?;
+            if a.flag("--json") {
+                json_out(&c)
+            } else {
+                print_avatar_check(&c);
+                Ok(())
+            }
+        }
+        "export" => {
+            a.check_flags(&["--json", "--tpose", "--keep-names", "--force"])?;
+            let out = a
+                .value("--out")
+                .ok_or("avatar export needs --out <file.vrm|file.glb>")?;
+            let scale = a
+                .value("--scale")
+                .map(str::parse::<f64>)
+                .transpose()
+                .map_err(|e| format!("--scale: {e}"))?;
+            let mut meta = sculta_rig::avatar::VrmMeta::default();
+            if let Some(n) = a.value("--name") {
+                meta.name = n.into();
+            }
+            if let Some(au) = a.value("--author") {
+                meta.authors = vec![au.into()];
+            }
+            let opts = sculta_rig::avatar::AvatarExportOptions {
+                t_pose: a.flag("--tpose"),
+                rename: !a.flag("--keep-names"),
+                meta,
+                ..Default::default()
+            };
+            let r = commands::avatar_export(
+                Path::new(a.pos(0, "input file")?),
+                skeleton,
+                Path::new(out),
+                &overrides,
+                opts,
+                scale,
+                a.flag("--force"),
+            )
+            .map_err(|e| e.to_string())?;
+            if a.flag("--json") {
+                json_out(&r)
+            } else {
+                println!(
+                    "wrote {out}: {} humanoid bones, {} renamed, height {:.2} m, T-pose: {}, turned to face +Z: {}, expressions: {}",
+                    r.humanoid.mapped.len(),
+                    r.renamed,
+                    r.height_m,
+                    r.t_pose,
+                    r.rotated_to_face_z,
+                    if r.expressions.is_empty() { "none".into() } else { r.expressions.join(", ") }
+                );
+                Ok(())
+            }
+        }
+        other => Err(format!(
+            "unknown avatar subcommand '{other}' (check, export)"
+        )),
     }
 }
 
