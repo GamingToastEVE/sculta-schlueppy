@@ -320,6 +320,45 @@ canvas.addEventListener("pointerup", (e) => {
 canvas.addEventListener("wheel", (e) => { e.preventDefault(); cam.dist *= Math.exp(e.deltaY * 0.001); draw(); }, { passive: false });
 window.addEventListener("keydown", (e) => { if (e.target === $("search")) return; if (e.key === "f" || e.key === "F") { frame(); draw(); } if (e.key === "Escape") select(-1); });
 window.addEventListener("resize", draw);
+// ---------- live mode (sculta-rig serve) ----------
+const TOGGLES = ["tMesh", "tBones", "tNames", "tCmp", "tXray"];
+const STATE_KEY = "sculta-rig-view:" + D.title;
+function saveState() {
+  try {
+    sessionStorage.setItem(STATE_KEY, JSON.stringify({
+      cam: { target: cam.target, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch },
+      sel: selected >= 0 ? skel.names[selected] : null,
+      t: TOGGLES.map((id) => $(id).checked),
+      q: $("search").value,
+    }));
+  } catch (_) { /* storage unavailable */ }
+}
+if (D.live) {
+  try {
+    const st = JSON.parse(sessionStorage.getItem(STATE_KEY) || "null");
+    if (st) {
+      Object.assign(cam, st.cam);
+      TOGGLES.forEach((id, i) => { if (typeof st.t[i] === "boolean") $(id).checked = st.t[i]; });
+      $("search").value = st.q || "";
+      buildList();
+      const i = st.sel ? skel.names.indexOf(st.sel) : -1;
+      if (i >= 0) select(i);
+    }
+  } catch (_) { /* ignore bad state */ }
+  const badge = document.createElement("div");
+  badge.style.cssText = "margin-top:4px";
+  $("legend").appendChild(badge);
+  const setBadge = (ok) => { badge.innerHTML = ok ? '<span class="sw" style="background:#5fd38d;border-radius:5px"></span>live' : '<span class="sw" style="background:#888;border-radius:5px"></span>server not reachable'; };
+  setBadge(true);
+  setInterval(async () => {
+    try {
+      const r = await fetch("/version", { cache: "no-store" });
+      const v = (await r.text()).trim();
+      setBadge(true);
+      if (v && v !== D.live) { saveState(); location.reload(); }
+    } catch (_) { setBadge(false); }
+  }, 1000);
+}
 draw();
 </script>
 </body>

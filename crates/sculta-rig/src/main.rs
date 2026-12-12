@@ -15,6 +15,8 @@ fn print_help() {
            sculta-rig merge <target> <reference> (--out <file.nif|file.glb> | --dry-run) [--mode global|parent|none] [--only NAME]... [--force] [--json]\n\
            sculta-rig convert <in.nif|in.glb> --out <out.glb|out.nif> [--y-up] [--force]\n\
            sculta-rig view <file> --out <view.html> [--skeleton <skeleton.nif>] [--compare <other>] [--force]\n\
+           sculta-rig serve <file> [--skeleton <skeleton.nif>] [--compare <other>] [--port 8765] [--open]\n\
+                                      live viewer on http://127.0.0.1:PORT, reloads when the files change\n\
            sculta-rig avatar check <file> [--skeleton <skeleton.nif>] [--platform pc|quest] [--map human=Bone]... [--json]\n\
            sculta-rig avatar export <file> --out <avatar.vrm|avatar.glb> [--skeleton <skeleton.nif>] [--tpose] [--keep-names]\n\
                                       [--scale <f>] [--name <n>] [--author <a>] [--map human=Bone]... [--force] [--json]\n\
@@ -46,6 +48,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--scale",
     "--name",
     "--author",
+    "--port",
 ];
 
 fn parse_args(raw: &[String]) -> Result<Args, String> {
@@ -317,6 +320,31 @@ fn run(raw: &[String]) -> Result<(), String> {
             )
             .map_err(|e| e.to_string())?;
             json_out(&v)
+        }
+        "serve" => {
+            let a = parse_args(rest)?;
+            a.check_flags(&["--open"])?;
+            let port = a
+                .value("--port")
+                .map(str::parse::<u16>)
+                .transpose()
+                .map_err(|e| format!("--port: {e}"))?
+                .unwrap_or(8765);
+            let sources = sculta_rig::live::LiveSources {
+                input: PathBuf::from(a.pos(0, "input file")?),
+                skeleton: a.value("--skeleton").map(PathBuf::from),
+                compare: a.value("--compare").map(PathBuf::from),
+            };
+            let listener = sculta_rig::live::bind(port).map_err(|e| e.to_string())?;
+            let url = format!(
+                "http://127.0.0.1:{}/",
+                listener.local_addr().map_err(|e| e.to_string())?.port()
+            );
+            println!("live viewer: {url}  (only reachable from this computer; Ctrl+C to stop)");
+            if a.flag("--open") {
+                sculta_rig::live::open_browser(&url);
+            }
+            sculta_rig::live::serve(&listener, &sources, None).map_err(|e| e.to_string())
         }
         "avatar" => run_avatar(rest),
         other => Err(format!("unknown command '{other}' (see --help)")),

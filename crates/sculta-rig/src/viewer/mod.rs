@@ -22,6 +22,8 @@ pub struct ViewerOptions {
     /// Bone name → humanoid name tags shown in the bone list.
     pub humanoid: BTreeMap<String, String>,
     pub note: String,
+    /// Set by `sculta-rig serve`: the page polls `/version` and reloads when it changes.
+    pub live_version: Option<String>,
 }
 
 fn round(v: f64) -> Value {
@@ -70,6 +72,7 @@ pub fn viewer_html(rig: &Rig, opts: &ViewerOptions) -> Result<String, RigError> 
         "up": if opts.z_up { "z" } else { "y" },
         "label": opts.label,
         "note": opts.note,
+        "live": opts.live_version,
         "skeleton": skeleton_json(&rig.skeleton, &opts.label)?,
         "compare": match &opts.compare { Some((s, l)) => skeleton_json(s, l)?, None => Value::Null },
         "humanoid": opts.humanoid,

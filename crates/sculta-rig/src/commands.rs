@@ -254,6 +254,19 @@ pub fn view(
     inputs.extend(skeleton);
     inputs.extend(compare_with);
     check_output(out, &inputs, force)?;
+    let (html, bones, meshes) = viewer_page(input, skeleton, compare_with, None)?;
+    std::fs::write(out, html)
+        .map_err(|e| RigError::Io(format!("cannot write '{}': {e}", out.display())))?;
+    Ok(json!({ "out": out.display().to_string(), "bones": bones, "meshes": meshes }))
+}
+
+/// Viewer HTML plus bone and mesh counts. `live_version` turns on auto-reload polling.
+pub fn viewer_page(
+    input: &Path,
+    skeleton: Option<&Path>,
+    compare_with: Option<&Path>,
+    live_version: Option<&str>,
+) -> Result<(String, usize, usize), RigError> {
     let (rig, z_up) = load_with_skeleton(input, skeleton)?;
     let file_label = |p: &Path| {
         p.file_name().map_or_else(
@@ -286,11 +299,8 @@ pub fn view(
         compare,
         humanoid,
         note: if z_up { "Z-up".into() } else { "Y-up".into() },
+        live_version: live_version.map(str::to_string),
     };
     let html = crate::viewer::viewer_html(&rig, &opts)?;
-    std::fs::write(out, html)
-        .map_err(|e| RigError::Io(format!("cannot write '{}': {e}", out.display())))?;
-    Ok(
-        json!({ "out": out.display().to_string(), "bones": rig.skeleton.len(), "meshes": rig.meshes.len() }),
-    )
+    Ok((html, rig.skeleton.len(), rig.meshes.len()))
 }

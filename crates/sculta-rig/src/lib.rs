@@ -11,6 +11,7 @@ pub mod avatar;
 pub mod commands;
 pub mod gltf;
 pub mod humanoid;
+pub mod live;
 pub mod math;
 pub mod mcp;
 pub mod nif;
