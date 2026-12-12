@@ -230,6 +230,7 @@ fn run(raw: &[String]) -> Result<(), String> {
                 rest,
                 std::env::var(sculta_core::fs_roots::ROOT_ENV).ok(),
             )?;
+            start_inside_roots(&roots)?;
             sculta_rig::mcp::run_mcp_stdio(&roots).map_err(|e| e.to_string())
         }
         "info" => {
@@ -474,6 +475,22 @@ fn run_avatar(rest: &[String]) -> Result<(), String> {
             "unknown avatar subcommand '{other}' (check, export)"
         )),
     }
+}
+
+// MCP clients can launch the server from another folder; like `sculta-mcp`, enter the
+// first root so relative tool paths are read from there.
+fn start_inside_roots(roots: &[PathBuf]) -> Result<(), String> {
+    let Some(first) = roots.first() else {
+        return Ok(());
+    };
+    let cwd =
+        std::env::current_dir().map_err(|e| format!("cannot resolve launch directory: {e}"))?;
+    let real = sculta_core::fs_roots::canonical_path(&cwd)?;
+    if roots.iter().any(|root| real.starts_with(root)) {
+        return Ok(());
+    }
+    std::env::set_current_dir(first)
+        .map_err(|e| format!("cannot enter --root '{}': {e}", first.display()))
 }
 
 fn main() {

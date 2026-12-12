@@ -164,9 +164,16 @@ pub fn write_glb_with_extensions(
     let mut b = BinBuilder::default();
     let mut nodes: Vec<Value> = Vec::new();
     for bone in &skel.bones {
-        let (t, q, s) = bone.local.to_trs();
         let mut n = Map::new();
         n.insert("name".into(), json!(bone.name));
+        if !bone.local.is_proper_rotation() {
+            // Mirrored or skewed rotations (found in real Skyrim skeletons) have no
+            // quaternion; glTF allows a plain matrix on non-animated nodes.
+            n.insert("matrix".into(), num_arr(&bone.local.to_cols()));
+            nodes.push(Value::Object(n));
+            continue;
+        }
+        let (t, q, s) = bone.local.to_trs();
         if t != [0.0; 3] {
             n.insert("translation".into(), num_arr(&t));
         }

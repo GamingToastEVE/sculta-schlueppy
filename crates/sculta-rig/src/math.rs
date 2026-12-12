@@ -202,6 +202,23 @@ pub fn axis_angle(axis: Vec3, angle_rad: f64) -> Mat3 {
     ]
 }
 
+/// Inverse of a general 3x3 matrix, `None` when it is singular.
+#[must_use]
+pub fn mat_inverse(m: &Mat3) -> Option<Mat3> {
+    let c =
+        |r1: usize, c1: usize, r2: usize, c2: usize| m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1];
+    let det = m[0][0] * c(1, 1, 2, 2) - m[0][1] * c(1, 0, 2, 2) + m[0][2] * c(1, 0, 2, 1);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let k = 1.0 / det;
+    Some([
+        [c(1, 1, 2, 2) * k, -c(0, 1, 2, 2) * k, c(0, 1, 1, 2) * k],
+        [-c(1, 0, 2, 2) * k, c(0, 0, 2, 2) * k, -c(0, 0, 1, 2) * k],
+        [c(1, 0, 2, 1) * k, -c(0, 0, 2, 1) * k, c(0, 0, 1, 1) * k],
+    ])
+}
+
 /// Translation, rotation and uniform scale, as stored by NIF nodes and glTF TRS nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Transform {
@@ -250,10 +267,15 @@ impl Transform {
         }
     }
 
-    /// Inverse transform (assumes an orthonormal rotation and non-zero scale).
+    /// Inverse transform (non-zero scale). Uses the transpose for proper rotations and a
+    /// full matrix inverse for mirrored or skewed ones.
     #[must_use]
     pub fn inverse(&self) -> Self {
-        let rt = transpose(&self.rotation);
+        let rt = if self.is_proper_rotation() {
+            transpose(&self.rotation)
+        } else {
+            mat_inverse(&self.rotation).unwrap_or_else(|| transpose(&self.rotation))
+        };
         let s = if self.scale.abs() > f64::EPSILON {
             1.0 / self.scale
         } else {
@@ -293,7 +315,8 @@ impl Transform {
         ]
     }
 
-    /// Decompose a column-major 4x4 matrix. Non-uniform scale is averaged to a uniform one.
+    /// Decompose a column-major 4x4 matrix. The uniform scale is the mean column length;
+    /// any non-uniform scale, mirroring or skew stays in `rotation`.
     #[must_use]
     pub fn from_cols(m: &[f64; 16]) -> Self {
         let cols = [[m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]];
@@ -302,11 +325,12 @@ impl Transform {
         if s <= f64::EPSILON {
             s = 1.0;
         }
+        // Divide by the uniform scale only, so `rotation * scale` reproduces the matrix
+        // exactly, also for mirrored or skewed matrices.
         let mut r = IDENTITY3;
         for (c, col) in cols.iter().enumerate() {
-            let l = if lens[c] > f64::EPSILON { lens[c] } else { 1.0 };
             for row in 0..3 {
-                r[row][c] = col[row] / l;
+                r[row][c] = col[row] / s;
             }
         }
         Self {
@@ -314,6 +338,25 @@ impl Transform {
             rotation: r,
             scale: s,
         }
+    }
+
+    /// Whether `rotation` is orthonormal with determinant +1, i.e. representable as a
+    /// quaternion.
+    #[must_use]
+    pub fn is_proper_rotation(&self) -> bool {
+        let m = &self.rotation;
+        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        if (det - 1.0).abs() > 1e-4 {
+            return false;
+        }
+        (0..3).all(|r| {
+            (0..3).all(|c| {
+                let d: f64 = (0..3).map(|k| m[r][k] * m[c][k]).sum();
+                (d - if r == c { 1.0 } else { 0.0 }).abs() <= 1e-4
+            })
+        })
     }
 
     /// glTF TRS triple (`translation`, quaternion `[x,y,z,w]`, uniform scale).

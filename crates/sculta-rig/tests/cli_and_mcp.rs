@@ -208,3 +208,31 @@ fn mcp_lists_tools_and_compares() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// MCP clients often start the server from another folder; relative paths must then be
+/// read from the first `--root`, as `sculta-mcp` does.
+#[test]
+fn mcp_relative_paths_resolve_inside_root() {
+    let dir = common::scratch("mcp_rel");
+    write_fixtures(&dir);
+    let launch = common::scratch("mcp_rel_launch");
+    let mut child = Command::new(BIN)
+        .args(["--mcp", "--root", dir.to_str().expect("p")])
+        .current_dir(&launch)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "rig_compare", "arguments": {"a": "old_skeleton.nif", "b": "xpmse_skeleton.nif"}}});
+    writeln!(child.stdin.as_mut().expect("stdin"), "{req}").expect("write");
+    drop(child.stdin.take());
+    let out = child.wait_with_output().expect("wait");
+    let line: Value = serde_json::from_str(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()
+            .expect("reply"),
+    )
+    .expect("json");
+    assert_ne!(line["result"]["isError"], json!(true), "{line}");
+}

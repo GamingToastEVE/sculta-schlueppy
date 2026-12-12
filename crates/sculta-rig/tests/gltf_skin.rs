@@ -157,3 +157,44 @@ fn mesh_with_unknown_bone_is_rejected() {
 fn rejects_non_glb() {
     assert!(read_glb(b"not a glb file at all").is_err());
 }
+
+/// Skyrim skeletons contain mirrored (det = -1) and even skewed bone rotations, e.g. the
+/// `HDT Pussy ... Left` bones of older XPMSE-based skeletons. A quaternion cannot hold
+/// those, so they must survive a glTF round trip some other way.
+#[test]
+fn mirrored_and_skewed_bones_survive_glb() {
+    use sculta_rig::{Skeleton, Transform};
+    let mut skel = Skeleton::new();
+    let root = skel
+        .add_bone("Root", None, Transform::from_translation([0.0, 0.0, 60.0]))
+        .expect("root");
+    let mirrored = Transform {
+        translation: [1.0, 2.0, 3.0],
+        rotation: [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        scale: 0.9,
+    };
+    let m = skel.add_bone("Mirrored", Some(root), mirrored).expect("m");
+    let skewed = Transform {
+        translation: [-1.8, 0.0, 0.0],
+        rotation: [[0.8, 0.5, 0.0], [0.3, -0.6, 0.2], [0.0, 0.1, 0.9]],
+        scale: 1.0,
+    };
+    let s = skel.add_bone("Skewed", Some(m), skewed).expect("s");
+    skel.add_bone("Tip", Some(s), Transform::from_translation([2.0, 1.0, 0.5]))
+        .expect("tip");
+    let rig = Rig {
+        skeleton: skel,
+        meshes: Vec::new(),
+    };
+    let back = read_glb(&write_glb(&rig).expect("write")).expect("read");
+    let a = rig.skeleton.world_transforms().expect("a");
+    let b = back.skeleton.world_transforms().expect("b");
+    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+        let (px, py) = (x.apply([1.0, 2.0, 3.0]), y.apply([1.0, 2.0, 3.0]));
+        assert!(
+            distance(px, py) < 1e-5,
+            "bone {} moved: {px:?} vs {py:?}",
+            rig.skeleton.bones[i].name
+        );
+    }
+}
