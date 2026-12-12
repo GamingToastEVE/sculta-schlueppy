@@ -20,6 +20,7 @@ Optional crates (excluded from `default-members`): `cargo build --release -p scu
 - `crates/sculta-lang` — `Sculta-Pipe` DSL, parser, evaluator, GBNF grammar
 - `crates/sculta-cli` / `sculta-mcp` / `sculta-wasm` — CLI, stdio MCP server, and `sculta` WASM package
 - `crates/sculta-server` — opt-in headless HTTP worker
+- `crates/sculta-rig` — opt-in skeletons, skinning, glTF skins and Skyrim NIF (SE/LE) tools
 - `contribute/` — blueprints and notes for upcoming features and addons
 
 ## Four Rules to Keep in Mind

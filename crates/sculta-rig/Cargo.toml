@@ -1,0 +1,20 @@
+[package]
+name = "sculta-rig"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Opt-in skeleton, skinning, glTF skin and Skyrim NIF (SSE/LE) rigging addon for Sculta"
+
+[[bin]]
+name = "sculta-rig"
+path = "src/main.rs"
+
+[dependencies]
+sculta-core = { path = "../sculta-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+
+[lints]
+workspace = true

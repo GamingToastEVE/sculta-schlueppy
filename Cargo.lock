@@ -92,6 +92,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sculta-rig"
+version = "0.1.0"
+dependencies = [
+ "sculta-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "sculta-server"
 version = "0.4.6"
 dependencies = [
